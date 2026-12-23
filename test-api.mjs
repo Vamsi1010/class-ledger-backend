@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+const origin=process.env.API_ORIGIN||'http://127.0.0.1:8080';
+let token='';
+async function request(route,method='GET',body,status=200){
+ const r=await fetch(origin+'/api/'+route,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});
+ const text=await r.text();
+ assert.equal(r.status,status,route+' returned '+r.status);
+ if(text)return JSON.parse(text);
+}
+const call=(route,...args)=>request('batches'+route,...args);
+const account=()=>({username:'test_'+randomBytes(6).toString('hex'),password:randomBytes(16).toString('hex')});
+const a=account(),b=account();
+await call('','GET',undefined,401);
+await request('auth/register','POST',a);
+await request('auth/register','POST',a,409);
+await request('auth/login','POST',{...a,password:b.password},401);
+token=(await request('auth/login','POST',a)).token;
+const name='Practice '+Date.now();
+await call('','POST',{name:' '},400);
+const id='/'+(await call('','POST',{name})).id;
+await call(id,'PUT',{name:name+' B'});
+await call(id+'/students','POST',{roll:'A1',name:'First'});
+await call(id+'/students','POST',{roll:'a1',name:'Second'},409);
+await call(id+'/students','POST',{roll:'B1',name:'Second'});
+const report=async()=> (await call(id+'/report')).students;
+const roster=await report();
+async function record(category,label,maximum,values,status=200){
+ await call(id+'/sheet','PUT',{label,maximum,category,rows:roster.map((s,i)=>({studentId:s.id,points:values[i]}))},status);
+}
+await record('attendance','2026-01-01',1,[1,null]);
+await record('attendance','2026-01-02',1,[0,1]);
+await record('marks','Java',50,[42,0]);
+await record('marks','java',50,[40,0]);
+await record('marks','SQL',100,[75,null]);
+await record('marks','SQL',100,[91,101],400);
+const rows=await report();
+assert.deepEqual(rows.map(s=>[s.present,s.sessions,s.earned,s.possible]),[[1,2,115,150],[1,1,0,50]]);
+console.log('PASS enrolment, duplicates, validation, corrections, rollback, attendance and weighted reports');
+const first=token;
+token=(await request('auth/register','POST',b)).token;
+assert.deepEqual(await call(''),[]);
+await call(id+'/report','GET',undefined,404);
+await call(id,'PUT',{name:'Denied'},404);
+await call(id+'/students','POST',{roll:'C2',name:'Denied'},404);
+await record('attendance','2026-01-01',1,[1,1],404);
+await call('','POST',{name:name+' B'});
+await request('auth/logout','POST');
+await call('','GET',undefined,401);
+token=first;
+assert.deepEqual(await report(),rows);
+await request('auth/logout','POST');
+console.log('PASS registration, login, private batches, cross-account write rejection and sign out');
